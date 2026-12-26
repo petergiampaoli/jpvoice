@@ -9,7 +9,7 @@ import { planStory } from "./planner.js";
 import { generateAnchors } from "./anchors.js";
 import { draftScene } from "./drafter.js";
 import { polishScene } from "./polisher.js";
-import { auditProject, writeAudit } from "../audit/audit.js";
+import { auditProject, writeAudit, type AuditResult } from "../audit/audit.js";
 import {
   compileManuscript,
   initProject,
@@ -57,6 +57,7 @@ export type RunDecision = {
 
 export type RunSummary = {
   workDir: string;
+  slug: string;
   title: string;
   words: number;
   targetWords: number;
@@ -64,7 +65,30 @@ export type RunSummary = {
   pass: boolean;
   failures: Array<{ id: string; error: string }>;
   stoppedAtAnchors: boolean;
-  audit?: ReturnType<typeof auditProject>;
+  audit?: AuditResult;
+};
+
+export type RunEvent =
+  | { type: "plan"; existing: boolean; title: string; chapters: number; scenes: number }
+  | { type: "anchors"; existing: boolean; anchors: string[] }
+  | { type: "draft"; id: string; words: number; skipped: boolean; error?: string }
+  | { type: "polish"; id: string; before: number; after: number; changed: boolean; error?: string }
+  | { type: "audit"; audit: AuditResult }
+  | { type: "done"; summary: RunSummary };
+
+export type SpendInfo = {
+  estimate: number;
+  scenes: number;
+  slug: string;
+  title: string;
+  voiceLabel: string;
+  formLabel: string;
+};
+
+export type RunHooks = {
+  confirmSpend?: (info: SpendInfo) => Promise<boolean>;
+  confirmAnchors?: (anchors: string[]) => Promise<boolean>;
+  emit?: (event: RunEvent) => void;
 };
 
 function normalise(text: string): string {
@@ -136,25 +160,18 @@ export function decideRun(args: {
   return { action: "resume", replan: false };
 }
 
-function wrap(text: string, width = 78): string {
-  const out: string[] = [];
-  for (const para of text.split(/\n\n/)) {
-    let line = "";
-    for (const word of para.split(/\s+/)) {
-      if (line.length + word.length + 1 > width) {
-        out.push(line);
-        line = word;
-      } else {
-        line = line ? `${line} ${word}` : word;
-      }
-    }
-    if (line) out.push(line);
-    out.push("");
-  }
-  return out.join("\n").trimEnd();
+export function resolveSlug(opts: Pick<RunOptions, "path" | "title" | "premise">): string {
+  return opts.path
+    ? resolve(opts.path)
+    : resolve("work", slugFromPremise(opts.title ?? opts.premise));
 }
 
-export async function runStory(opts: RunOptions): Promise<RunSummary> {
+/**
+ * The pipeline itself, with no console output and no terminal prompts.
+ * The CLI and the web server both drive this through hooks.
+ */
+export async function executeRun(opts: RunOptions, hooks: RunHooks = {}): Promise<RunSummary> {
+  const emit = hooks.emit ?? (() => {});
   if (!opts.premise.trim()) throw new Error("A premise is required.");
   if (!Number.isFinite(opts.words) || opts.words <= 0) {
     throw new Error("A positive word count is required.");
@@ -168,50 +185,36 @@ export async function runStory(opts: RunOptions): Promise<RunSummary> {
     tense: opts.tense,
   });
 
-  const slug = opts.path
-    ? resolve(opts.path)
-    : resolve("work", slugFromPremise(opts.title ?? opts.premise));
+  const slug = resolveSlug(opts);
   const { scenes: sceneCount, costUsd } = estimateRun(opts.words, voice.form);
   const workingTitle = opts.title ?? titleFromPremise(opts.premise);
 
-  console.log("");
-  console.log(`  ${pc.bold(workingTitle)}`);
-  console.log(`  premise   ${opts.premise}`);
-  console.log(`  words     ${opts.words.toLocaleString()}  ${pc.dim(`(band ${Math.round(opts.words * 0.95).toLocaleString()}–${Math.round(opts.words * 1.05).toLocaleString()})`)}`);
-  console.log(`  voice     ${voice.label}`);
-  console.log(`  form      ${voice.form.label} · ${sceneCount} scene${sceneCount === 1 ? "" : "s"}`);
-  console.log(`  path      ${slug}`);
-  console.log(`  estimate  ~$${costUsd.toFixed(3)}`);
-  console.log("");
+  const empty = (extra: Partial<RunSummary> = {}): RunSummary => ({
+    workDir: slug,
+    slug: slug.split(/[\\/]/).pop() ?? "story",
+    title: workingTitle,
+    words: 0,
+    targetWords: opts.words,
+    costUsd: 0,
+    pass: false,
+    failures: [],
+    stoppedAtAnchors: false,
+    ...extra,
+  });
 
-  if (opts.estimate) {
-    return {
-      workDir: slug,
-      title: workingTitle,
-      words: 0,
-      targetWords: opts.words,
-      costUsd: 0,
-      pass: false,
-      failures: [],
-      stoppedAtAnchors: false,
-    };
-  }
+  if (opts.estimate) return empty();
 
-  const proceed = await confirm("  proceed? [y/N] ", { yes: opts.yes });
-  if (!proceed) {
-    console.log(pc.dim("  cancelled — nothing spent."));
-    console.log("");
-    return {
-      workDir: slug,
-      title: workingTitle,
-      words: 0,
-      targetWords: opts.words,
-      costUsd: 0,
-      pass: false,
-      failures: [],
-      stoppedAtAnchors: false,
-    };
-  }
+  const proceed = hooks.confirmSpend
+    ? await hooks.confirmSpend({
+        estimate: costUsd,
+        scenes: sceneCount,
+        slug,
+        title: workingTitle,
+        voiceLabel: voice.label,
+        formLabel: voice.form.label,
+      })
+    : true;
+  if (!proceed) return empty();
 
   /* --- create or resume --- */
   const existing = existsSync(join(jpDir(slug), "project.json")) ? loadProject(slug) : null;
@@ -226,7 +229,7 @@ export async function runStory(opts: RunOptions): Promise<RunSummary> {
   let project: Project;
   if (decision.action === "create") {
     project = initProject(slug, {
-      slug: slug.split("/").pop() ?? "story",
+      slug: slug.split(/[\\/]/).pop() ?? "story",
       title: workingTitle,
       premise: opts.premise,
       voiceKey: opts.voice ?? "house",
@@ -265,11 +268,21 @@ export async function runStory(opts: RunOptions): Promise<RunSummary> {
     if (!opts.title) project.meta.title = plan.title;
     syncScenes(project);
     saveProject(slug, project);
-    console.log(
-      `  plan      ${pc.green("✓")}  ${plan.title} · ${plan.chapters.length} chapters · ${sceneCount} scenes`,
-    );
+    emit({
+      type: "plan",
+      existing: false,
+      title: plan.title,
+      chapters: plan.chapters.length,
+      scenes: sceneCount,
+    });
   } else {
-    console.log(`  plan      ${pc.dim("✓  existing plan")}  ${project.meta.title}`);
+    emit({
+      type: "plan",
+      existing: true,
+      title: project.meta.title,
+      chapters: project.plan.chapters.length,
+      scenes: sceneCount,
+    });
   }
 
   /* --- anchors, with a single approval pause --- */
@@ -287,64 +300,34 @@ export async function runStory(opts: RunOptions): Promise<RunSummary> {
       `# Voice anchors\n\n${anchors.map((a, i) => `## ${i + 1}\n\n${a}`).join("\n\n")}\n`,
       "utf8",
     );
-    console.log(`  anchors   ${pc.green("✓")}  ${anchors.length} passages → .jpvoice/anchors.md`);
-    console.log("");
-
-    for (const [i, anchor] of anchors.entries()) {
-      console.log(pc.dim(`  ── anchor ${i + 1} ${"─".repeat(56)}`));
-      console.log(
-        wrap(anchor)
-          .split("\n")
-          .map((l) => `  ${l}`)
-          .join("\n"),
-      );
-      console.log("");
-    }
-
-    const approved = await confirm("  proceed with this voice? [Y/n] ", {
-      yes: opts.yes,
-      defaultYes: true,
-    });
+    emit({ type: "anchors", existing: false, anchors });
+    const approved = hooks.confirmAnchors ? await hooks.confirmAnchors(anchors) : true;
     if (!approved) {
-      console.log(pc.dim("  stopped at anchors. Nothing drafted."));
-      console.log(pc.dim(`  resume with: jpvoice --premise "${opts.premise}" --wordcount ${opts.words} --path ${slug}`));
-      console.log("");
-      return {
-        workDir: slug,
-        title: project.meta.title,
-        words: 0,
-        targetWords: opts.words,
-        costUsd: totalCost(),
-        pass: false,
-        failures,
-        stoppedAtAnchors: true,
-      };
+      return empty({ title: project.meta.title, stoppedAtAnchors: true, costUsd: totalCost() });
     }
   } else {
-    console.log(`  anchors   ${pc.dim("✓  existing anchors")}`);
+    emit({ type: "anchors", existing: true, anchors: project.anchors });
   }
 
   /* --- draft --- */
   const scenes = orderedScenes(project);
-  const drafted: string[] = [];
   for (const scene of scenes) {
     const existingText = readScene(slug, scene.id);
-    if (existingText && countWords(existingText) > 0) continue;
+    if (existingText && countWords(existingText) > 0) {
+      emit({ type: "draft", id: scene.id, words: countWords(existingText), skipped: true });
+      continue;
+    }
     try {
       const result = await draftScene({ workDir: slug, project, voice, sceneId: scene.id });
-      drafted.push(`${scene.id} ${result.words}w`);
+      emit({ type: "draft", id: scene.id, words: result.words, skipped: false });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       failures.push({ id: scene.id, error: message });
-      drafted.push(`${scene.id} ${pc.red("failed")}`);
+      emit({ type: "draft", id: scene.id, words: 0, skipped: false, error: message });
     }
   }
-  console.log(
-    `  draft     ${failures.length ? pc.yellow("!") : pc.green("✓")}  ${drafted.length ? drafted.join("  ") : pc.dim("nothing to draft")}`,
-  );
 
   /* --- polish --- */
-  const polished: string[] = [];
   for (const scene of scenes) {
     const body = readScene(slug, scene.id);
     if (!body) continue;
@@ -356,41 +339,30 @@ export async function runStory(opts: RunOptions): Promise<RunSummary> {
         sceneId: scene.id,
         iterations: 2,
       });
-      if (result.changed) {
-        polished.push(`${scene.id} ${result.before.score}→${result.after.score}`);
-      }
+      emit({
+        type: "polish",
+        id: scene.id,
+        before: result.before.score,
+        after: result.after.score,
+        changed: result.changed,
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       failures.push({ id: scene.id, error: message });
+      emit({ type: "polish", id: scene.id, before: 0, after: 0, changed: false, error: message });
     }
   }
-  console.log(
-    `  polish    ${failures.length ? pc.yellow("!") : pc.green("✓")}  ${polished.length ? polished.join("  ") : pc.dim("all scenes passing")}`,
-  );
 
   /* --- audit + compile --- */
   const audit = auditProject({ workDir: slug, project, voice });
   writeAudit({ workDir: slug, project, audit });
   const text = compileManuscript(slug, project);
   const words = countWords(text);
+  emit({ type: "audit", audit });
 
-  console.log(
-    `  audit     ${audit.pass ? pc.green("✓") : pc.yellow("!")}  ${audit.pass ? "PASS" : "NEEDS WORK"} · ${audit.breakers.length} breakers · ${audit.continuity.thinScenes.length} thin scenes`,
-  );
-  console.log("");
-  console.log(
-    `  ${words.toLocaleString()} / ${opts.words.toLocaleString()} words · $${totalCost().toFixed(3)} · ${pc.cyan(join(slug, "manuscript.md"))}`,
-  );
-
-  if (audit.curve.length) {
-    const weakest = [...audit.scenes].filter((s) => s.words > 0).sort((a, b) => a.score - b.score)[0];
-    if (weakest) console.log(pc.dim(`  weakest scene: ${weakest.id} at ${weakest.score}/100`));
-  }
-  for (const f of failures) console.log(pc.red(`  failed ${f.id}: ${f.error}`));
-  console.log("");
-
-  return {
+  const summary: RunSummary = {
     workDir: slug,
+    slug: slug.split(/[\\/]/).pop() ?? "story",
     title: project.meta.title,
     words,
     targetWords: opts.words,
@@ -400,4 +372,145 @@ export async function runStory(opts: RunOptions): Promise<RunSummary> {
     stoppedAtAnchors: false,
     audit,
   };
+  emit({ type: "done", summary });
+  return summary;
+}
+
+/* ------------------------------------------------------------------ */
+/* CLI wrapper: prints the transcript and prompts on the terminal      */
+/* ------------------------------------------------------------------ */
+
+function wrap(text: string, width = 78): string {
+  const out: string[] = [];
+  for (const para of text.split(/\n\n/)) {
+    let line = "";
+    for (const word of para.split(/\s+/)) {
+      if (line.length + word.length + 1 > width) {
+        out.push(line);
+        line = word;
+      } else {
+        line = line ? `${line} ${word}` : word;
+      }
+    }
+    if (line) out.push(line);
+    out.push("");
+  }
+  return out.join("\n").trimEnd();
+}
+
+export async function runStory(opts: RunOptions): Promise<RunSummary> {
+  if (!opts.premise.trim()) throw new Error("A premise is required.");
+  if (!Number.isFinite(opts.words) || opts.words <= 0) {
+    throw new Error("A positive word count is required.");
+  }
+
+  const form = opts.form ?? formForWords(opts.words);
+  const voice = composeVoice({
+    key: opts.voice ?? "house",
+    form,
+    pov: opts.pov,
+    tense: opts.tense,
+  });
+  const slug = resolveSlug(opts);
+  const { scenes: sceneCount, costUsd } = estimateRun(opts.words, voice.form);
+  const workingTitle = opts.title ?? titleFromPremise(opts.premise);
+
+  console.log("");
+  console.log(`  ${pc.bold(workingTitle)}`);
+  console.log(`  premise   ${opts.premise}`);
+  console.log(`  words     ${opts.words.toLocaleString()}  ${pc.dim(`(band ${Math.round(opts.words * 0.95).toLocaleString()}–${Math.round(opts.words * 1.05).toLocaleString()})`)}`);
+  console.log(`  voice     ${voice.label}`);
+  console.log(`  form      ${voice.form.label} · ${sceneCount} scene${sceneCount === 1 ? "" : "s"}`);
+  console.log(`  path      ${slug}`);
+  console.log(`  estimate  ~$${costUsd.toFixed(3)}`);
+  console.log("");
+
+  if (opts.estimate) {
+    await executeRun(opts, {});
+    return {
+      workDir: slug,
+      slug: slug.split(/[\\/]/).pop() ?? "story",
+      title: workingTitle,
+      words: 0,
+      targetWords: opts.words,
+      costUsd: 0,
+      pass: false,
+      failures: [],
+      stoppedAtAnchors: false,
+    };
+  }
+
+  const summary = await executeRun(opts, {
+    confirmSpend: () => confirm("  proceed? [y/N] ", { yes: opts.yes }),
+    confirmAnchors: async (anchors) => {
+      console.log("");
+      for (const [i, anchor] of anchors.entries()) {
+        console.log(pc.dim(`  ── anchor ${i + 1} ${"─".repeat(56)}`));
+        console.log(
+          wrap(anchor)
+            .split("\n")
+            .map((l) => `  ${l}`)
+            .join("\n"),
+        );
+        console.log("");
+      }
+      return confirm("  proceed with this voice? [Y/n] ", { yes: opts.yes, defaultYes: true });
+    },
+    emit: (event) => {
+      switch (event.type) {
+        case "plan":
+          if (event.existing) {
+            console.log(`  plan      ${pc.dim("✓  existing plan")}  ${event.title}`);
+          } else {
+            console.log(
+              `  plan      ${pc.green("✓")}  ${event.title} · ${event.chapters} chapters · ${event.scenes} scenes`,
+            );
+          }
+          break;
+        case "anchors":
+          if (event.existing) {
+            console.log(`  anchors   ${pc.dim("✓  existing anchors")}`);
+          } else {
+            console.log(`  anchors   ${pc.green("✓")}  ${event.anchors.length} passages → .jpvoice/anchors.md`);
+          }
+          break;
+        case "draft":
+          if (event.error) console.log(`  draft     ${pc.red("✗")}  ${event.id} failed`);
+          else if (event.skipped) console.log(pc.dim(`  draft     ·  ${event.id} existing (${event.words}w)`));
+          else console.log(`  draft     ${pc.green("✓")}  ${event.id} ${event.words}w`);
+          break;
+        case "polish":
+          if (event.error) console.log(`  polish    ${pc.red("✗")}  ${event.id} failed`);
+          else if (event.changed) console.log(`  polish    ${pc.green("✓")}  ${event.id} ${event.before}→${event.after}`);
+          else console.log(pc.dim(`  polish    ·  ${event.id} ${event.after} (pass)`));
+          break;
+        case "audit":
+          console.log(
+            `  audit     ${event.audit.pass ? pc.green("✓") : pc.yellow("!")}  ${event.audit.pass ? "PASS" : "NEEDS WORK"} · ${event.audit.breakers.length} breakers · ${event.audit.continuity.thinScenes.length} thin scenes`,
+          );
+          break;
+        case "done":
+          break;
+      }
+    },
+  });
+
+  if (summary.stoppedAtAnchors) {
+    console.log(pc.dim("  stopped at anchors. Nothing drafted."));
+    console.log(pc.dim(`  resume with: jpvoice --premise "${opts.premise}" --wordcount ${opts.words} --path ${slug}`));
+    console.log("");
+    return summary;
+  }
+
+  console.log("");
+  console.log(
+    `  ${summary.words.toLocaleString()} / ${opts.words.toLocaleString()} words · $${summary.costUsd.toFixed(3)} · ${pc.cyan(join(slug, "manuscript.md"))}`,
+  );
+  if (summary.audit?.curve.length) {
+    const weakest = [...summary.audit.scenes].filter((s) => s.words > 0).sort((a, b) => a.score - b.score)[0];
+    if (weakest) console.log(pc.dim(`  weakest scene: ${weakest.id} at ${weakest.score}/100`));
+  }
+  for (const f of summary.failures) console.log(pc.red(`  failed ${f.id}: ${f.error}`));
+  console.log("");
+  return summary;
 }

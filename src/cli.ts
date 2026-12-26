@@ -914,6 +914,30 @@ program
   });
 
 /* ------------------------------------------------------------------ */
+/* web                                                                 */
+/* ------------------------------------------------------------------ */
+
+program
+  .command("web")
+  .description("Open the local web app")
+  .option("-p, --port <n>", "port to listen on", "4317")
+  .option("--root <dir>", "projects directory", "work")
+  .option("--no-open", "do not open a browser")
+  .action(async (opts: { port: string; root: string; open?: boolean }) => {
+    const { startWebServer } = await import("./web/server.js");
+    const { url, root } = await startWebServer({
+      root: opts.root,
+      port: Number(opts.port),
+      open: opts.open !== false,
+    });
+    console.log("");
+    console.log(`  ${pc.green("jpvoice web")}  ${pc.cyan(url)}`);
+    console.log(pc.dim(`  projects  ${root}`));
+    console.log(pc.dim("  ctrl-c to stop"));
+    console.log("");
+  });
+
+/* ------------------------------------------------------------------ */
 /* doctor                                                              */
 /* ------------------------------------------------------------------ */
 

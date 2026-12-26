@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>jpvoice — story builder</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="wordmark">jpvoice</span>
+      <span class="tagline">stories in the translated-Japanese register</span>
+    </div>
+    <nav class="tabs" aria-label="View">
+      <button type="button" class="tab active" data-view="new">New story</button>
+      <button type="button" class="tab" data-view="library">Library</button>
+    </nav>
+    <div class="provider" id="provider"></div>
+  </header>
+
+  <main class="layout">
+    <aside class="sidebar">
+      <section class="panel" id="form-panel">
+        <h2 class="panel-title">Story</h2>
+
+        <label class="field">
+          <span>Premise</span>
+          <textarea id="premise" rows="4" placeholder="A woman returns to her dead sister's apartment and finds the life she did not take."></textarea>
+        </label>
+
+        <div class="field">
+          <span>Word count</span>
+          <div class="word-row">
+            <input id="words" type="number" min="100" step="100" value="2000" inputmode="numeric">
+            <div class="chips" id="word-chips">
+              <button type="button" class="chip" data-words="800">800</button>
+              <button type="button" class="chip" data-words="2000">2k</button>
+              <button type="button" class="chip" data-words="5000">5k</button>
+              <button type="button" class="chip" data-words="15000">15k</button>
+              <button type="button" class="chip" data-words="30000">30k</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="field">
+          <span>Voice</span>
+          <div class="segmented" id="voice-modes" role="tablist" aria-label="Voice mode">
+            <button type="button" class="seg active" data-voice-mode="house">House</button>
+            <button type="button" class="seg" data-voice-mode="pair">Author</button>
+            <button type="button" class="seg" data-voice-mode="chorus">Chorus</button>
+            <button type="button" class="seg" data-voice-mode="ensemble">Ensemble</button>
+          </div>
+
+          <div class="voice-pane" data-pane="house">
+            <p class="hint" id="house-summary"></p>
+          </div>
+
+          <div class="voice-pane" data-pane="pair" hidden>
+            <label class="field compact">
+              <span>Author</span>
+              <select id="pair-author"></select>
+            </label>
+            <label class="field compact">
+              <span>Translator</span>
+              <select id="pair-translator"></select>
+            </label>
+            <p class="pairing-note" id="pair-status"></p>
+          </div>
+
+          <div class="voice-pane" data-pane="chorus" hidden>
+            <label class="field compact">
+              <span>Start from an ensemble</span>
+              <select id="chorus-preset"></select>
+            </label>
+            <div class="chorus-members" id="chorus-members"></div>
+            <button type="button" class="ghost small" id="chorus-add">+ add a voice</button>
+            <p class="hint">Weights are relative. Under 15% a voice is a guest: it adds vocabulary and moves, never sentence rhythm.</p>
+          </div>
+
+          <div class="voice-pane" data-pane="ensemble" hidden>
+            <label class="field compact">
+              <span>Ensemble</span>
+              <select id="ensemble-select"></select>
+            </label>
+            <p class="hint" id="ensemble-notes"></p>
+            <div class="member-list" id="ensemble-members"></div>
+          </div>
+        </div>
+
+        <details class="advanced">
+          <summary>More options</summary>
+          <label class="field compact">
+            <span>Title</span>
+            <input id="title" type="text" placeholder="derived from the premise">
+          </label>
+          <div class="field-row">
+            <label class="field compact">
+              <span>Form</span>
+              <select id="form">
+                <option value="auto">Auto</option>
+                <option value="flash">Flash fiction</option>
+                <option value="short">Short story</option>
+                <option value="novella">Novella</option>
+                <option value="novel">Novel</option>
+              </select>
+            </label>
+            <label class="field compact">
+              <span>POV</span>
+              <select id="pov">
+                <option value="auto">Voice default</option>
+                <option value="first">First person</option>
+                <option value="third-limited">Third limited</option>
+                <option value="third-omniscient">Third omniscient</option>
+              </select>
+            </label>
+            <label class="field compact">
+              <span>Tense</span>
+              <select id="tense">
+                <option value="auto">Voice default</option>
+                <option value="past">Past</option>
+                <option value="present">Present</option>
+              </select>
+            </label>
+          </div>
+          <label class="checkbox">
+            <input type="checkbox" id="force">
+            <span>Replace an existing project in the same folder</span>
+          </label>
+        </details>
+
+        <div class="estimate" id="estimate" aria-live="polite"></div>
+
+        <button type="button" id="run-btn" class="primary run-btn" disabled>Run story</button>
+        <p class="hint center">You confirm the estimate before anything is spent.</p>
+      </section>
+
+      <section class="panel" id="library-panel" hidden>
+        <div class="panel-head">
+          <h2 class="panel-title">Library</h2>
+          <button type="button" class="icon-btn" id="library-refresh" title="Refresh">↻</button>
+        </div>
+        <div class="library-list" id="library-list"></div>
+      </section>
+    </aside>
+
+    <section class="main-col">
+      <div id="view-new">
+        <div id="run-empty" class="empty-state">
+          <div class="eyebrow">the pipeline</div>
+          <h1>A voice you can measure.</h1>
+          <p class="lede">Write a premise and a length. jpvoice plans the story, generates three passages that fix the register, pauses for your approval, then drafts, polishes and audits every scene against the contract.</p>
+
+          <ol class="pipeline-list">
+            <li><b>Plan</b><span>Beat sheet, chapters, per-scene word budgets.</span></li>
+            <li><b>Anchors</b><span>Three passages that hold cadence. You approve them.</span></li>
+            <li><b>Draft</b><span>Each scene written to its budget, expanded by insertion if short.</span></li>
+            <li><b>Polish</b><span>Conformance scored and failing sentences rewritten.</span></li>
+            <li><b>Audit</b><span>Drift curve, register breakers, continuity. Then compiled.</span></li>
+          </ol>
+
+          <p class="hint">Nothing runs until you press <b>Run story</b>, and nothing is spent until you confirm.</p>
+        </div>
+
+        <div id="run-live" hidden>
+          <div class="run-head">
+            <div class="run-head-main">
+              <div class="eyebrow">run</div>
+              <h1 id="run-title"></h1>
+              <p class="meta" id="run-meta"></p>
+            </div>
+            <span class="badge" id="run-badge">starting</span>
+          </div>
+
+          <div id="run-prompt"></div>
+          <div id="run-progress" class="progress"></div>
+          <div id="run-result"></div>
+        </div>
+      </div>
+
+      <div id="view-library" hidden>
+        <div id="reading-empty" class="empty-state">
+          <div class="eyebrow">library</div>
+          <h1>Your stories</h1>
+          <p class="lede">Pick a project on the left to read it, with its audit.</p>
+        </div>
+        <article id="reading" hidden>
+          <header class="reading-head">
+            <div class="eyebrow" id="reading-voice"></div>
+            <h1 id="reading-title"></h1>
+            <p class="meta" id="reading-meta"></p>
+          </header>
+          <div id="reading-audit"></div>
+          <div id="reading-body" class="manuscript"></div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

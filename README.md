@@ -96,6 +96,23 @@ jpvoice --premise "..." --wordcount 900 --force       # replace an existing proj
 
 Re-running the same command **resumes**: an existing plan, anchors, and drafted scenes are reused, and only missing work runs. Re-running a finished story costs nothing and takes under a second.
 
+### Web app
+
+```bash
+jpvoice web                    # http://127.0.0.1:4317, opens your browser
+jpvoice web --port 4400 --root work --no-open
+```
+
+The same pipeline, with selectors instead of flags:
+
+- **Premise** and **word count**, with quick chips (800 → 30k) and a live estimate that updates as you type.
+- **Voice** — House, Author × Translator (canonical pairings highlighted, synthetic flagged), **Chorus** (weighted members, 15% guest rule explained inline), or a named ensemble.
+- **More options** — title, form, POV, tense, and replace-existing.
+- **Run** asks for spend confirmation, pauses at the three anchors for approval, streams draft/polish progress, then shows the audit and opens the manuscript.
+- **Library** lists every project under `work/`, opens the manuscript with its drift curve and breakers.
+
+`--root` sets where projects live (default `work`). Everything binds to `127.0.0.1` only.
+
 ### Partial runs
 
 Every stage is still its own command:
@@ -343,7 +360,7 @@ No copyrighted text is stored or shipped. Every voice is a hand-authored descrip
 
 ```bash
 npm run dev -- voices list
-npm test                 # 59 tests: segmentation, stylometry, conformance, budgets, composition, blending, run decisions
+npm test                 # 67 tests: segmentation, stylometry, conformance, budgets, composition, blending, run decisions, web API
 npm run build
 npx tsx scripts/demo.ts  # the two-register comparison
 ```

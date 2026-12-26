@@ -17,6 +17,7 @@
     "build": "tsc -p tsconfig.json",
     "test": "node --import tsx --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "web": "tsx src/cli.ts web",
     "demo": "tsx scripts/demo.ts"
   },
   "dependencies": {
